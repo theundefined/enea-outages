@@ -8,6 +8,25 @@ A simple Python library to get information about power outages from the Enea Ope
 pip install enea-outages
 ```
 
+## When the website is unavailable
+
+During maintenance the Enea website serves a notice page with HTTP 200. Every method that fetches data
+then raises `UnexpectedPageError`; an empty list is returned only for an actual outages page.
+Network problems and HTTP error codes raise `httpx` exceptions as before.
+
+```python
+from enea_outages import UnexpectedPageError
+
+try:
+    outages = client.get_outages_for_department("Poznań")
+except UnexpectedPageError as err:
+    print(f"Outage data is unavailable: {err}")
+```
+
+**Behaviour change:** earlier versions (up to 0.6.1) returned an empty list/dict in this case.
+
+The CLI prints the error to stderr and exits with code 1.
+
 ## Usage (Python)
 
 ```python

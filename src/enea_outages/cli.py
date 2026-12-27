@@ -1,6 +1,8 @@
 import argparse
+import sys
 
 from .client import EneaOutagesClient
+from .exceptions import UnexpectedPageError
 from .models import OutageType
 
 
@@ -59,6 +61,8 @@ def run_cli_logic():
                         print(f"- {department}")
                 else:
                     print("Could not retrieve departments.")
+            except UnexpectedPageError:
+                raise
             except Exception as e:
                 print(f"An error occurred: {e}")
             return
@@ -73,6 +77,8 @@ def run_cli_logic():
                         print(f"- {area_id}: {name}")
                 else:
                     print("Could not retrieve areas for this department.")
+            except UnexpectedPageError:
+                raise
             except Exception as e:
                 print(f"An error occurred: {e}")
             return
@@ -120,6 +126,8 @@ def run_cli_logic():
                     print(f"  Koniec:   {outage.end_time.strftime('%Y-%m-%d %H:%M')}")
             print("-" * 40)
 
+        except UnexpectedPageError:
+            raise
         except Exception as e:
             print(f"An error occurred: {e}")
 
@@ -144,6 +152,9 @@ def main():
         run_cli_logic()
     except KeyboardInterrupt:
         print("\nOperation cancelled by user.")
+    except UnexpectedPageError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        sys.exit(1)
 
 
 if __name__ == "__main__":

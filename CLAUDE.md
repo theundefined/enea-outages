@@ -39,7 +39,12 @@ CI (`.github/workflows/ci.yml`) runs `hatch run dev:lint` then `hatch run dev:co
 
 ## Architecture
 
-Everything lives in `src/enea_outages/` as three files:
+Everything lives in `src/enea_outages/`:
+
+- **`exceptions.py`** — `UnexpectedPageError`, raised by every fetching method when an HTTP 200
+  response is not an outages page (maintenance notice). `_ensure_outages_page` in `client.py` accepts
+  a page with any notice block or any search form field, so an outages page with zero notices
+  still yields `[]`. Keep that check permissive: a false alarm is worse than a missed notice page.
 
 - **`models.py`** — `OutageType` enum (`PLANNED = "unpl"`, `UNPLANNED = "awarie"`, values are the
   site's `page` query param) and the `Outage` dataclass (`region`, `description`, `start_time`,
@@ -74,10 +79,11 @@ Everything lives in `src/enea_outages/` as three files:
     page (region lists are identical across page types, so one fixed request is used).
 - **`cli.py`** — `argparse`-based CLI (`enea-outages` console script, entry point defined in
   `pyproject.toml`), a thin wrapper around `EneaOutagesClient`. Errors are caught broadly and
-  printed rather than raised, since this is a terminal-facing tool.
+  printed rather than raised, since this is a terminal-facing tool; `UnexpectedPageError` goes to
+  stderr with exit code 1 (other errors still exit with 0).
 
-`__init__.py` re-exports `EneaOutagesClient` and `Outage`, and derives `__version__` via
-`importlib.metadata` (falls back to `"0.0.0-dev"` when not installed).
+`__init__.py` re-exports `EneaOutagesClient`, `Outage` and `UnexpectedPageError`, and derives
+`__version__` via `importlib.metadata` (falls back to `"0.0.0-dev"` when not installed).
 
 The package ships a `py.typed` marker (PEP 561) so downstream type checkers pick up its type
 hints — keep it when touching packaging config. There is no `requirements.txt`; `pyproject.toml`

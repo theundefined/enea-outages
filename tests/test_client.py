@@ -300,13 +300,15 @@ def test_get_available_areas_sync(sync_client: EneaOutagesClient, httpx_mock: HT
 
 
 def test_get_available_areas_no_select_tag(sync_client: EneaOutagesClient, httpx_mock: HTTPXMock):
-    httpx_mock.add_response(text="<html><body><p>No rejon selector here.</p></body></html>")
+    httpx_mock.add_response(
+        text="<html><body><select id='oddzial'></select><p>No rejon selector here.</p></body></html>"
+    )
     areas = sync_client.get_available_areas("Szczecin")
     assert areas == {}
 
 
 def test_get_available_departments_no_select_tag(sync_client: EneaOutagesClient, httpx_mock: HTTPXMock):
-    httpx_mock.add_response(text="<html><body><p>No region selector here.</p></body></html>")
+    httpx_mock.add_response(text="<html><body><input name='unpl_city'><p>No region selector here.</p></body></html>")
     departments = sync_client.get_available_departments()
     assert departments == []
 
