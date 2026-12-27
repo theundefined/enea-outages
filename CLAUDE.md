@@ -43,7 +43,8 @@ Everything lives in `src/enea_outages/` as three files:
 
 - **`models.py`** — `OutageType` enum (`PLANNED = "unpl"`, `UNPLANNED = "awarie"`, values are the
   site's `page` query param) and the `Outage` dataclass (`region`, `description`, `start_time`,
-  `end_time`; times are `datetime | None`).
+  `end_time`; times are `datetime | None`; `cancelled`, `resolved` flags default to `False`). Add new
+  fields at the end with a default, consumers construct `Outage` positionally or by keyword.
 - **`client.py`** — `EneaOutagesClient`, the only client (an async variant existed previously and
   was removed to keep the library simple — do not reintroduce it without being asked).
   - Holds a persistent `httpx.Client` (`self._client`, default `timeout=DEFAULT_TIMEOUT` = 10s)
@@ -52,15 +53,21 @@ Everything lives in `src/enea_outages/` as three files:
   - `_fetch_raw_html(region, outage_type)` calls `self._client.get(...)` against
     `BASE_URL = "https://wylaczenia.operator.enea.pl/index.php"` with `page`/`oddzial` params.
   - `_parse_outage_block(block)` pulls region/description/date text out of one
-    `<div class="unpl block info">` and builds an `Outage`.
+    `<div class="unpl block info">` and builds an `Outage`. The visible text is the primary date
+    source; if it cannot be parsed, `_parse_date_comment` reads the ISO range the site repeats in an
+    HTML comment. `cancelled`/`resolved` are matched by phrase ("WYŁĄCZENIE ODWOŁANE", "awaria
+    usunięta"), not by tag or CSS class, anywhere in the block except the free text of the area name
+    and description. Flagged outages are never filtered out.
   - `_parse_date_formats(date_info)` regex-parses two distinct Polish date formats — one for
-    planned outages (`"... w godz. HH:MM - HH:MM"`, yields both start and end time) and one for
+    planned outages (`"... w godz. HH:MM - HH:MM"`, or `"... w godz. HH:MM - YYYY-MM-DD HH:MM"` for
+    multi-day ones; yields both start and end time) and one for
     unplanned outages (`"... do godziny HH:MM"`, yields only an end time, start is `None`). Month
     names are resolved via `MONTH_MAP` (Polish genitive month names → int). Unrecognized formats
     raise `ValueError`.
   - `get_outages_for_region()` fetches + parses all outage blocks on a page; parse failures for
     individual blocks are caught and logged via `logging.getLogger(__name__)` at `WARNING` (not
-    printed — this is a library, so callers control visibility by configuring logging).
+    printed — this is a library, so callers control visibility by configuring logging) and counted in
+    `client.last_skipped_count`, which is reset at the start of every call.
   - `get_outages_for_address()` is a client-side substring filter (case-insensitive) over
     `get_outages_for_region()` results — it does not hit a different endpoint.
   - `get_available_regions()` scrapes the `<select id="oddzial">` options from the planned-outages

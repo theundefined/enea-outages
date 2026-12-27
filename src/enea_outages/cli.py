@@ -95,6 +95,12 @@ def run_cli_logic():
                     args.department, outage_type, area=area_id, city=args.city, street=args.street
                 )
 
+            if client.last_skipped_count:
+                print(
+                    f"Warning: {client.last_skipped_count} outage notice(s) on the department page could not be "
+                    "parsed and are not listed; check the Enea Operator website."
+                )
+
             if not outages:
                 print("No outages found for the specified criteria.")
                 return
@@ -102,6 +108,10 @@ def run_cli_logic():
             print(f"\nFound {len(outages)} outage notice(s):")
             for outage in outages:
                 print("-" * 40)
+                if outage.cancelled:
+                    print("  *** WYŁĄCZENIE ODWOŁANE ***")
+                if outage.resolved:
+                    print("  *** AWARIA USUNIĘTA ***")
                 print(f"  Obszar: {outage.region}")
                 print(f"  Opis: {outage.description}")
                 if outage.start_time:

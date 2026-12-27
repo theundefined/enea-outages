@@ -6,7 +6,7 @@ from bs4 import BeautifulSoup
 from pytest_httpx import HTTPXMock
 
 from enea_outages.client import EneaOutagesClient
-from enea_outages.models import OutageType
+from enea_outages.models import Outage, OutageType
 
 # --- Test Data ---
 
@@ -27,6 +27,51 @@ SAMPLE_PLANNED_BLOCK = """
         8 grudnia 2025 r. w godz. 08:00 - 16:00
     </p>
     <p class="description">Planned outage description.</p>
+</div>
+"""
+
+# Multi-day outage: the visible text switches to an ISO end date (issue #12).
+SAMPLE_MULTI_DAY_BLOCK = """
+<div class="unpl block info">
+    <h4 class="title_">Test Multi-day Area</h4>
+    <p class="bold subtext">
+        20 października 2026 r. w godz. 08:30 - 2026-10-23 17:00
+        <!-- 2026-10-20 - 2026-10-23, w godz. 2026-10-20 08:30 - 2026-10-23 17:00 -->
+    </p>
+    <p class="description">Multi-day outage description.</p>
+</div>
+"""
+
+# Cancelled outage: the site nests another <p> in the date paragraph (issue #13).
+SAMPLE_CANCELLED_BLOCK = """
+<div class="unpl block info">
+    <h4 class="title_">Test Cancelled Area</h4>
+    <p class="bold subtext">
+        15 października 2026 r. w godz. 08:00 - 12:00
+        <!-- 2026-10-15, w godz. 2026-10-15 08:00 - 2026-10-15 12:00 -->
+        <p class="bold red">WYŁĄCZENIE ODWOŁANE</p><br />
+    </p>
+    <p class="description">Cancelled outage description.</p>
+</div>
+"""
+
+# The exact position of the "awaria usunięta" span is an assumption (issue #13 does not show it).
+SAMPLE_RESOLVED_BLOCK = """
+<div class="unpl block info">
+    <h4 class="title_">Test Resolved Area</h4>
+    <p class="bold subtext">
+        15 października 2026 r.  do godziny 14:30
+    </p>
+    <span class="green">awaria usunięta</span>
+    <p class="description">Resolved outage description.</p>
+</div>
+"""
+
+SAMPLE_UNPARSEABLE_BLOCK = """
+<div class="unpl block info">
+    <h4 class="title_">Broken Block</h4>
+    <p class="bold subtext">not a date at all</p>
+    <p class="description">Broken description.</p>
 </div>
 """
 
@@ -321,3 +366,124 @@ def test_planned_city_search_posts_to_planned_form(sync_client: EneaOutagesClien
     )
     outages = sync_client.get_outages_for_department("Poznań", OutageType.PLANNED, city="Poznań")
     assert len(outages) == 1
+
+
+# --- Multi-day Outages (issue #12) ---
+
+
+def parse_block(client: EneaOutagesClient, html: str) -> Outage:
+    return client._parse_outage_block(BeautifulSoup(html, "html.parser").find("div"))
+
+
+def test_parse_multi_day_date_format(sync_client: EneaOutagesClient):
+    start_time, end_time = sync_client._parse_date_formats("20 października 2026 r. w godz. 08:30 - 2026-10-23 17:00")
+    assert start_time == datetime(2026, 10, 20, 8, 30)
+    assert end_time == datetime(2026, 10, 23, 17, 0)
+
+
+def test_get_outages_includes_multi_day_outage(sync_client: EneaOutagesClient, httpx_mock: HTTPXMock):
+    httpx_mock.add_response(text=f"<html><body>{SAMPLE_MULTI_DAY_BLOCK}{SAMPLE_PLANNED_BLOCK}</body></html>")
+    outages = sync_client.get_outages_for_department("Poznań", OutageType.PLANNED)
+    assert [o.region for o in outages] == ["Test Multi-day Area", "Test Planned Area"]
+    assert outages[0].start_time == datetime(2026, 10, 20, 8, 30)
+    assert outages[0].end_time == datetime(2026, 10, 23, 17, 0)
+    assert sync_client.last_skipped_count == 0
+
+
+@pytest.mark.parametrize(
+    "visible_text",
+    [
+        "od 20.10.2026 08:30 do 23.10.2026 17:00",  # unknown wording
+        "20 pazdziernika 2026 r. w godz. 08:30 - 2026-10-23 17:00",  # unknown month name
+        "20 października 2026 r. w godz. 08:30 - 2026-13-99 17:00",  # impossible date
+        "",
+    ],
+)
+def test_unreadable_date_text_falls_back_to_iso_comment(sync_client: EneaOutagesClient, visible_text: str):
+    html = SAMPLE_MULTI_DAY_BLOCK.replace("20 października 2026 r. w godz. 08:30 - 2026-10-23 17:00", visible_text)
+    outage = parse_block(sync_client, html)
+    assert outage.start_time == datetime(2026, 10, 20, 8, 30)
+    assert outage.end_time == datetime(2026, 10, 23, 17, 0)
+
+
+@pytest.mark.parametrize("comment", ["", "<!-- 2026-13-99 08:30 - 2026-10-23 17:00 -->", "<!-- unrelated -->"])
+def test_unreadable_date_text_and_comment_raise(sync_client: EneaOutagesClient, comment: str):
+    html = SAMPLE_UNPARSEABLE_BLOCK.replace("not a date at all", f"not a date at all {comment}")
+    with pytest.raises(ValueError, match="Could not parse date information: not a date at all"):
+        parse_block(sync_client, html)
+
+
+# --- Cancelled and Resolved Outages (issue #13) ---
+
+
+def test_cancelled_outage_is_returned_and_flagged(sync_client: EneaOutagesClient, httpx_mock: HTTPXMock):
+    httpx_mock.add_response(text=f"<html><body>{SAMPLE_CANCELLED_BLOCK}{SAMPLE_PLANNED_BLOCK}</body></html>")
+    cancelled, active = sync_client.get_outages_for_department("Poznań", OutageType.PLANNED)
+    assert cancelled == Outage(
+        region="Test Cancelled Area",
+        description="Cancelled outage description.",
+        start_time=datetime(2026, 10, 15, 8, 0),
+        end_time=datetime(2026, 10, 15, 12, 0),
+        cancelled=True,
+    )
+    assert (active.cancelled, active.resolved) == (False, False)
+
+
+@pytest.mark.parametrize(
+    "html",
+    [
+        SAMPLE_RESOLVED_BLOCK,
+        SAMPLE_UNPLANNED_BLOCK.replace("14:30", "14:30 <span>Awaria\n usunięta</span>"),
+        SAMPLE_UNPLANNED_BLOCK.replace("description.", "description. <span>AWARIA USUNIĘTA</span>"),
+    ],
+)
+def test_resolved_outage_is_flagged(sync_client: EneaOutagesClient, html: str):
+    outage = parse_block(sync_client, html)
+    assert outage.resolved is True
+    assert outage.cancelled is False
+    assert outage.end_time is not None
+
+
+@pytest.mark.parametrize(
+    "html",
+    [
+        SAMPLE_PLANNED_BLOCK.replace("description.", "description. W razie deszczu wyłączenie odwołane."),
+        SAMPLE_PLANNED_BLOCK.replace("</h4>", " wyłączenie odwołane</h4>"),
+        SAMPLE_UNPLANNED_BLOCK.replace("description.", "description, do chwili gdy awaria usunięta."),
+    ],
+)
+def test_marker_phrase_in_free_text_does_not_set_flags(sync_client: EneaOutagesClient, html: str):
+    assert html not in (SAMPLE_PLANNED_BLOCK, SAMPLE_UNPLANNED_BLOCK)
+    outage = parse_block(sync_client, html)
+    assert (outage.cancelled, outage.resolved) == (False, False)
+
+
+def test_outage_flags_default_to_false():
+    outage = Outage("Area", "Description", None, None)
+    assert outage.cancelled is False
+    assert outage.resolved is False
+
+
+# --- Skipped Blocks (issue #12) ---
+
+
+def test_last_skipped_count_covers_only_last_call(sync_client: EneaOutagesClient, httpx_mock: HTTPXMock):
+    assert sync_client.last_skipped_count == 0
+    broken_page = f"<html><body>{SAMPLE_UNPARSEABLE_BLOCK * 2}{SAMPLE_PLANNED_BLOCK}</body></html>"
+
+    httpx_mock.add_response(text=broken_page)
+    assert len(sync_client.get_outages_for_department("Poznań", OutageType.PLANNED)) == 1
+    assert sync_client.last_skipped_count == 2
+
+    httpx_mock.add_response(text=f"<html><body>{SAMPLE_PLANNED_BLOCK}</body></html>")
+    sync_client.get_outages_for_department("Poznań", OutageType.PLANNED)
+    assert sync_client.last_skipped_count == 0
+
+    httpx_mock.add_response(text=broken_page)
+    assert sync_client.get_outages_for_address("no such street", "Poznań", OutageType.PLANNED) == []
+    assert sync_client.last_skipped_count == 2
+
+    httpx_mock.add_response(status_code=500)
+    with pytest.raises(httpx.HTTPStatusError):
+        sync_client.get_outages_for_department("Poznań", OutageType.PLANNED)
+    assert sync_client.last_skipped_count == 0

@@ -56,6 +56,31 @@ if unplanned_outages:
     )
 ```
 
+### Cancelled and resolved outages
+
+The library returns every notice shown on the page, including outages that Enea has already called
+off. Use the flags on `Outage` (both default to `False`) to filter them:
+
+```python
+active = [o for o in planned_outages if not o.cancelled and not o.resolved]
+```
+
+- `cancelled` - the planned outage is marked "WYŁĄCZENIE ODWOŁANE",
+- `resolved` - the failure is marked "awaria usunięta".
+
+### Notices that could not be parsed
+
+A notice with an unknown date format is left out of the list and logged as a warning.
+`client.last_skipped_count` tells how many were left out by the last call, so you can tell "no outages"
+from "an outage that could not be read":
+
+```python
+if client.last_skipped_count:
+    print(f"{client.last_skipped_count} notice(s) could not be parsed")
+```
+
+The count covers the whole fetched page, also after `get_outages_for_address()`.
+
 ## Usage (CLI)
 
 The library also provides a command-line interface (CLI) for quick checks.
@@ -76,6 +101,9 @@ enea-outages --department "Poznań" --area "Opalenica" --city "Poznań" --street
 # Get planned outages for a specific address in a department
 enea-outages --department "Szczecin" --address "Wojska Polskiego" --type planned
 ```
+
+Cancelled and resolved outages are listed with a `*** WYŁĄCZENIE ODWOŁANE ***` / `*** AWARIA USUNIĘTA ***`
+line, and a warning is printed when some notices could not be parsed.
 
 ---
 
