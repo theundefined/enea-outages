@@ -8,6 +8,25 @@ Prosta biblioteka Python do pobierania informacji o przerwach w dostawie prądu 
 pip install enea-outages
 ```
 
+## Gdy strona Enei jest niedostępna
+
+W czasie prac serwisowych strona Enei zwraca planszę z kodem HTTP 200. Każda metoda pobierająca dane
+zgłasza wtedy `UnexpectedPageError`; pusta lista jest zwracana tylko dla właściwej strony wyłączeń.
+Problemy z siecią i kody błędów HTTP nadal zgłaszają wyjątki `httpx`.
+
+```python
+from enea_outages import UnexpectedPageError
+
+try:
+    outages = client.get_outages_for_department("Poznań")
+except UnexpectedPageError as err:
+    print(f"Dane o wyłączeniach są niedostępne: {err}")
+```
+
+**Zmiana zachowania:** wcześniejsze wersje (do 0.6.1) zwracały w tej sytuacji pustą listę lub słownik.
+
+CLI wypisuje błąd na stderr i kończy się kodem 1.
+
 ## Użycie (Python)
 
 ```python

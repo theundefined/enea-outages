@@ -7,6 +7,7 @@ except PackageNotFoundError:
     __version__ = "0.0.0-dev"
 
 from .client import EneaOutagesClient
+from .exceptions import UnexpectedPageError
 from .models import Outage
 
-__all__ = ["EneaOutagesClient", "Outage"]
+__all__ = ["EneaOutagesClient", "Outage", "UnexpectedPageError"]

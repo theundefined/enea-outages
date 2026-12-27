@@ -10,6 +10,7 @@ from typing import Tuple
 import httpx
 from bs4 import BeautifulSoup, Tag
 
+from .exceptions import UnexpectedPageError
 from .models import Outage, OutageType
 
 logger = logging.getLogger(__name__)
@@ -159,6 +160,7 @@ class EneaOutagesClient:
         """
         html = self._fetch_raw_html(department, outage_type, area=area, city=city, street=street)
         soup = BeautifulSoup(html, "html.parser")
+        _ensure_outages_page(soup)
         outage_blocks = soup.find_all("div", {"class": "unpl block info"})
 
         outages: list[Outage] = []
@@ -205,6 +207,7 @@ class EneaOutagesClient:
         # The list of departments is the same for all page types, so we can hardcode one.
         html = self._fetch_raw_html(department="Poznań", outage_type=OutageType.PLANNED)
         soup = BeautifulSoup(html, "html.parser")
+        _ensure_outages_page(soup)
 
         department_select = soup.find("select", {"id": "oddzial"})
         if not isinstance(department_select, Tag):
@@ -244,6 +247,7 @@ class EneaOutagesClient:
         """
         html = self._fetch_raw_html(department=department, outage_type=outage_type)
         soup = BeautifulSoup(html, "html.parser")
+        _ensure_outages_page(soup)
 
         area_select = soup.find("select", {"id": "rejon"})
         if not isinstance(area_select, Tag):
@@ -254,6 +258,27 @@ class EneaOutagesClient:
             for option in area_select.find_all("option")
             if option.has_attr("value") and option["value"]
         }
+
+
+def _ensure_outages_page(soup: BeautifulSoup) -> None:
+    """
+    Raises UnexpectedPageError unless the page is recognizable as the outages page.
+
+    During maintenance the site serves a notice with HTTP 200, which would otherwise look like
+    "no outages". An outages page without any notices is expected to keep the search form, so a single
+    form field (or a single notice) is enough to accept the page.
+    """
+    if (
+        soup.find("div", {"class": "unpl block info"})
+        or soup.find(id=["oddzial", "rejon"])
+        or soup.find(attrs={"name": ["oddzial", "rejon", "unpl_city", "unpl_street"]})
+    ):
+        return
+
+    title = " ".join(soup.title.get_text().split())[:100] if soup.title else ""
+    raise UnexpectedPageError(
+        f"The Enea website did not return an outages page (page title: {title!r}); it may be under maintenance"
+    )
 
 
 def _warn_deprecated(old: str, new: str) -> None:
