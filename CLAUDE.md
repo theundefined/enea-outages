@@ -56,7 +56,8 @@ Everything lives in `src/enea_outages/` as three files:
     `<div class="unpl block info">` and builds an `Outage`. The visible text is the primary date
     source; if it cannot be parsed, `_parse_date_comment` reads the ISO range the site repeats in an
     HTML comment. `cancelled`/`resolved` are matched by phrase ("WYŁĄCZENIE ODWOŁANE", "awaria
-    usunięta") anywhere in the block, not by tag or CSS class. Flagged outages are never filtered out.
+    usunięta"), not by tag or CSS class, anywhere in the block except the free text of the area name
+    and description. Flagged outages are never filtered out.
   - `_parse_date_formats(date_info)` regex-parses two distinct Polish date formats — one for
     planned outages (`"... w godz. HH:MM - HH:MM"`, or `"... w godz. HH:MM - YYYY-MM-DD HH:MM"` for
     multi-day ones; yields both start and end time) and one for

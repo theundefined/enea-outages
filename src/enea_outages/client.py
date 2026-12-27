@@ -8,7 +8,7 @@ from types import TracebackType
 from typing import Tuple
 
 import httpx
-from bs4 import BeautifulSoup, Comment, Tag
+from bs4 import BeautifulSoup, Comment, NavigableString, Tag
 
 from .models import Outage, OutageType
 
@@ -139,14 +139,20 @@ class EneaOutagesClient:
                 raise
             start_time, end_time = comment_range
 
-        block_text = block.get_text(" ", strip=True)
+        # The area name and the description are free text and may use the same phrases without
+        # being a marker, so only their nested tags count. "|" keeps the pieces around them apart.
+        marker_text = " ".join(
+            "|" if node.parent is region_tag or node.parent is description_tag else node.strip()
+            for node in block.descendants
+            if type(node) is NavigableString and node.strip()  # exact type: skips HTML comments
+        )
         return Outage(
             region=region,
             description=description,
             start_time=start_time,
             end_time=end_time,
-            cancelled=bool(self._CANCELLED.search(block_text)),
-            resolved=bool(self._RESOLVED.search(block_text)),
+            cancelled=bool(self._CANCELLED.search(marker_text)),
+            resolved=bool(self._RESOLVED.search(marker_text)),
         )
 
     def _fetch_raw_html(

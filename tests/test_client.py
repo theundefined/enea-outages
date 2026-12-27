@@ -444,6 +444,20 @@ def test_resolved_outage_is_flagged(sync_client: EneaOutagesClient, html: str):
     assert outage.end_time is not None
 
 
+@pytest.mark.parametrize(
+    "html",
+    [
+        SAMPLE_PLANNED_BLOCK.replace("description.", "description. W razie deszczu wyłączenie odwołane."),
+        SAMPLE_PLANNED_BLOCK.replace("</h4>", " wyłączenie odwołane</h4>"),
+        SAMPLE_UNPLANNED_BLOCK.replace("description.", "description, do chwili gdy awaria usunięta."),
+    ],
+)
+def test_marker_phrase_in_free_text_does_not_set_flags(sync_client: EneaOutagesClient, html: str):
+    assert html not in (SAMPLE_PLANNED_BLOCK, SAMPLE_UNPLANNED_BLOCK)
+    outage = parse_block(sync_client, html)
+    assert (outage.cancelled, outage.resolved) == (False, False)
+
+
 def test_outage_flags_default_to_false():
     outage = Outage("Area", "Description", None, None)
     assert outage.cancelled is False
