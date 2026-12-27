@@ -20,3 +20,6 @@ class Outage:
     description: str
     start_time: datetime | None
     end_time: datetime | None
+    # Status notes shown on the page; such entries are still returned, callers decide what to do.
+    cancelled: bool = False  # "WYŁĄCZENIE ODWOŁANE" (planned outages)
+    resolved: bool = False  # "awaria usunięta" (unplanned outages)

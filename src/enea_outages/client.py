@@ -8,7 +8,7 @@ from types import TracebackType
 from typing import Tuple
 
 import httpx
-from bs4 import BeautifulSoup, Tag
+from bs4 import BeautifulSoup, Comment, Tag
 
 from .models import Outage, OutageType
 
@@ -40,9 +40,17 @@ class EneaOutagesClient:
         "listopada": 11,
         "grudnia": 12,
     }
+    # Machine-readable range the site repeats in an HTML comment next to the visible date:
+    # "2026-10-20 - 2026-10-23, w godz. 2026-10-20 08:30 - 2026-10-23 17:00"
+    _ISO_RANGE = re.compile(r"(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2})\s+-\s+(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2})")
+    _CANCELLED = re.compile(r"wyłączenie\s+(?:zostało\s+)?odwołane", re.IGNORECASE)
+    _RESOLVED = re.compile(r"awaria\s+(?:została\s+)?usunięta", re.IGNORECASE)
 
     def __init__(self, timeout: float = DEFAULT_TIMEOUT) -> None:
         self._client = httpx.Client(timeout=timeout)
+        #: Number of outage blocks the last `get_outages_for_*` call had to skip because they
+        #: could not be parsed (for a whole page, before any address filtering).
+        self.last_skipped_count = 0
 
     def close(self) -> None:
         """Closes the underlying HTTP connection pool."""
@@ -63,18 +71,25 @@ class EneaOutagesClient:
         """
         Parses different date formats and returns a tuple of (start_time, end_time).
         """
-        # Planned outage format: "8 grudnia 2025 r. w godz. 08:00 - 16:00"
+        # Planned outage format: "8 grudnia 2025 r. w godz. 08:00 - 16:00"; multi-day outages
+        # have an ISO end date: "20 października 2026 r. w godz. 08:30 - 2026-10-23 17:00"
         planned_match = re.search(
-            r"(\d{1,2})\s+(\w+)\s+(\d{4})\s+r\.\s+w\s+godz\.\s+(\d{1,2}):(\d{2})\s+-\s+(\d{1,2}):(\d{2})", date_info
+            r"(\d{1,2})\s+(\w+)\s+(\d{4})\s+r\.\s+w\s+godz\.\s+(\d{1,2}):(\d{2})\s+-\s+"
+            r"(?:(\d{4})-(\d{2})-(\d{2})\s+)?(\d{1,2}):(\d{2})",
+            date_info,
         )
         if planned_match:
-            day, month_name, year, start_hour, start_min, end_hour, end_min = planned_match.groups()
+            day, month_name, year, start_hour, start_min = planned_match.groups()[:5]
+            end_year, end_month, end_day, end_hour, end_min = planned_match.groups()[5:]
             month = self.MONTH_MAP.get(month_name.lower())
             if not month:
                 raise ValueError(f"Unknown month name: {month_name}")
 
             start_time = datetime(int(year), month, int(day), int(start_hour), int(start_min))
-            end_time = datetime(int(year), month, int(day), int(end_hour), int(end_min))
+            if end_year:
+                end_time = datetime(int(end_year), int(end_month), int(end_day), int(end_hour), int(end_min))
+            else:
+                end_time = datetime(int(year), month, int(day), int(end_hour), int(end_min))
             return start_time, end_time
 
         # Unplanned outage format: "19 listopada 2025 r. do godziny 12:30"
@@ -91,6 +106,18 @@ class EneaOutagesClient:
 
         raise ValueError(f"Could not parse date information: {date_info}")
 
+    def _parse_date_comment(self, tag: Tag) -> Tuple[datetime, datetime] | None:
+        """Returns the ISO date range from an HTML comment inside the tag, if there is a valid one."""
+        for comment in tag.find_all(string=lambda text: isinstance(text, Comment)):
+            match = self._ISO_RANGE.search(comment)
+            if match:
+                try:
+                    start_time, end_time = (datetime.fromisoformat(" ".join(v.split())) for v in match.groups())
+                except ValueError:
+                    continue
+                return start_time, end_time
+        return None
+
     def _parse_outage_block(self, block: BeautifulSoup) -> Outage:
         """Parses a single outage HTML block into an Outage object."""
         region_tag = block.find("h4", {"class": "title_"})
@@ -99,11 +126,28 @@ class EneaOutagesClient:
 
         region = region_tag.get_text(strip=True) if region_tag else "Nieznany obszar"
         description = description_tag.get_text(strip=True) if description_tag else "Brak opisu"
-        date_info_str = date_info_tag.get_text(strip=True) if date_info_tag else ""
+        date_info_str = date_info_tag.get_text(" ", strip=True) if date_info_tag else ""
 
-        start_time, end_time = self._parse_date_formats(date_info_str)
+        start_time: datetime | None
+        end_time: datetime | None
+        try:
+            start_time, end_time = self._parse_date_formats(date_info_str)
+        except ValueError:
+            # The visible text changed its wording again; the comment may still be readable.
+            comment_range = self._parse_date_comment(block)
+            if comment_range is None:
+                raise
+            start_time, end_time = comment_range
 
-        return Outage(region=region, description=description, start_time=start_time, end_time=end_time)
+        block_text = block.get_text(" ", strip=True)
+        return Outage(
+            region=region,
+            description=description,
+            start_time=start_time,
+            end_time=end_time,
+            cancelled=bool(self._CANCELLED.search(block_text)),
+            resolved=bool(self._RESOLVED.search(block_text)),
+        )
 
     def _fetch_raw_html(
         self,
@@ -155,8 +199,11 @@ class EneaOutagesClient:
             street: Optional street name ("ulica") to narrow the search.
 
         Returns:
-            A list of Outage objects.
+            A list of Outage objects, including cancelled and resolved ones (see
+            `Outage.cancelled` and `Outage.resolved`). Blocks that could not be parsed are
+            left out, logged as warnings and counted in `last_skipped_count`.
         """
+        self.last_skipped_count = 0
         html = self._fetch_raw_html(department, outage_type, area=area, city=city, street=street)
         soup = BeautifulSoup(html, "html.parser")
         outage_blocks = soup.find_all("div", {"class": "unpl block info"})
@@ -166,6 +213,7 @@ class EneaOutagesClient:
             try:
                 outages.append(self._parse_outage_block(block))
             except (ValueError, AttributeError) as e:
+                self.last_skipped_count += 1
                 logger.warning("Error parsing outage block: %s", e)
         return outages
 
