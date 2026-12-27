@@ -75,8 +75,8 @@ Everything lives in `src/enea_outages/`:
   printed rather than raised, since this is a terminal-facing tool; `UnexpectedPageError` goes to
   stderr with exit code 1 (other errors still exit with 0).
 
-`__init__.py` re-exports `EneaOutagesClient` and `Outage`, and derives `__version__` via
-`importlib.metadata` (falls back to `"0.0.0-dev"` when not installed).
+`__init__.py` re-exports `EneaOutagesClient`, `Outage` and `UnexpectedPageError`, and derives
+`__version__` via `importlib.metadata` (falls back to `"0.0.0-dev"` when not installed).
 
 The package ships a `py.typed` marker (PEP 561) so downstream type checkers pick up its type
 hints — keep it when touching packaging config. There is no `requirements.txt`; `pyproject.toml`
